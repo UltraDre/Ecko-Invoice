@@ -1485,6 +1485,7 @@
             const contents = {
                 'edit-tab': document.getElementById('edit-tab'),
                 'preview-tab': document.getElementById('preview-tab'),
+                'calculator-tab': document.getElementById('calculator-tab'),
                 'history-tab': document.getElementById('history-tab'),
                 'backup-tab': document.getElementById('backup-tab'),
             };
@@ -1500,6 +1501,10 @@
             });
 
             if (tabId === 'preview-tab') renderPreview();
+            if (tabId === 'calculator-tab') {
+                refreshCalcInvoiceSeed();
+                renderCalculator();
+            }
             if (tabId === 'history-tab') renderHistory();
         }
 
@@ -1521,6 +1526,685 @@
                     tabs[nextIndex].focus();
                     switchTab(tabs[nextIndex].dataset.tab);
                 });
+            });
+        }
+
+        // ─── calculator ────────────────────────────────────────
+        // Expression-based calculator (no eval): typing builds an expression
+        // such as "1200+800*1.075"; the live preview evaluates it as you go.
+
+        const calcDisplayEl = $('calcDisplay');
+        const calcDisplayWrap = $('calcDisplayWrap');
+        const calcExpressionEl = $('calcExpression');
+        const calcPreviewEl = $('calcPreview');
+        const calcInsertBar = $('calcInsertBar');
+        const calcInsertValue = $('calcInsertValue');
+        const calcHistoryListEl = $('calcHistoryList');
+
+        let calcExpression = '';
+        let calcEvaluated = false;
+        let calcResultValue = null;
+        let calcErrorShown = false;
+        let calcHistory = [];
+        let calcHistoryLoadedFor = null;
+
+        // Pure engine — kept free of DOM access so it can be unit-tested.
+
+        function calcTokenize(input) {
+            const tokens = [];
+            let index = 0;
+            while (index < input.length) {
+                const ch = input[index];
+                if (ch === ' ') { index += 1; continue; }
+                if (/[0-9.]/.test(ch)) {
+                    let text = '';
+                    let dots = 0;
+                    while (index < input.length && /[0-9.]/.test(input[index])) {
+                        if (input[index] === '.') dots += 1;
+                        text += input[index];
+                        index += 1;
+                    }
+                    if (dots > 1 || text === '.') throw new Error('Bad number');
+                    tokens.push({ type: 'number', value: parseFloat(text) });
+                    continue;
+                }
+                if (ch === 'π') { tokens.push({ type: 'number', value: Math.PI }); index += 1; continue; }
+                if (ch === '√') { tokens.push({ type: 'sqrt' }); index += 1; continue; }
+                if ('+-*/%^()'.includes(ch)) { tokens.push({ type: ch }); index += 1; continue; }
+                throw new Error('Unsupported character: ' + ch);
+            }
+            return tokens;
+        }
+
+        function cleanCalcResult(value) {
+            if (!Number.isFinite(value)) throw new Error('Result is not finite');
+            const rounded = Number(value.toPrecision(12));
+            if (Math.abs(rounded - Math.round(rounded)) < 1e-10) return Math.round(rounded);
+            return rounded;
+        }
+
+        function evaluateCalculatorExpression(input) {
+            const tokens = calcTokenize(input);
+            if (!tokens.length) throw new Error('Empty expression');
+            let pos = 0;
+            const peek = () => tokens[pos] || null;
+            const consume = () => tokens[pos++];
+
+            function tryParsePercentOperand() {
+                // Modern percent: in "200+10%" the 10% is 10% of 200, not 0.1.
+                // Only applies when a lone percent value ends an additive term.
+                const saved = pos;
+                let raw;
+                try {
+                    raw = parsePrimary();
+                } catch {
+                    pos = saved;
+                    return null;
+                }
+                if (!peek() || peek().type !== '%') { pos = saved; return null; }
+                consume();
+                const next = peek();
+                if (next && !['+', '-', ')'].includes(next.type)) { pos = saved; return null; }
+                return raw;
+            }
+
+            function parseExpression() {
+                let value = parseTerm();
+                while (peek() && (peek().type === '+' || peek().type === '-')) {
+                    const op = consume().type;
+                    const percentOfLeft = tryParsePercentOperand();
+                    if (percentOfLeft !== null) {
+                        value = op === '+'
+                            ? value + (value * percentOfLeft) / 100
+                            : value - (value * percentOfLeft) / 100;
+                    } else {
+                        const right = parseTerm();
+                        value = op === '+' ? value + right : value - right;
+                    }
+                }
+                return value;
+            }
+
+            function parseTerm() {
+                let value = parsePower();
+                for (;;) {
+                    const token = peek();
+                    if (!token) break;
+                    if (token.type === '*' || token.type === '/') {
+                        consume();
+                        const right = parsePower();
+                        if (token.type === '/' && right === 0) throw new Error('Division by zero');
+                        value = token.type === '*' ? value * right : value / right;
+                    } else if (token.type === 'number' || token.type === '(' || token.type === 'sqrt') {
+                        // Implicit multiplication, e.g. "2(3+4)" or "3π".
+                        value = value * parsePower();
+                    } else {
+                        break;
+                    }
+                }
+                return value;
+            }
+
+            function parsePower() {
+                const base = parsePostfix();
+                if (peek() && peek().type === '^') {
+                    consume();
+                    return Math.pow(base, parsePower());
+                }
+                return base;
+            }
+
+            function parsePostfix() {
+                let value = parsePrimary();
+                while (peek() && peek().type === '%') {
+                    consume();
+                    value /= 100;
+                }
+                return value;
+            }
+
+            function parsePrimary() {
+                const token = consume();
+                if (!token) throw new Error('Unexpected end of expression');
+                if (token.type === 'number') return token.value;
+                if (token.type === '-') return -parsePrimary();
+                if (token.type === '+') return parsePrimary();
+                if (token.type === '(') {
+                    const value = parseExpression();
+                    if (!peek() || peek().type !== ')') throw new Error('Missing closing parenthesis');
+                    consume();
+                    return value;
+                }
+                if (token.type === 'sqrt') {
+                    if (!peek() || peek().type !== '(') throw new Error('Square root needs parentheses');
+                    consume();
+                    const value = parseExpression();
+                    if (!peek() || peek().type !== ')') throw new Error('Missing closing parenthesis');
+                    consume();
+                    if (value < 0) throw new Error('Square root of a negative number');
+                    return Math.sqrt(value);
+                }
+                throw new Error('Unexpected token: ' + token.type);
+            }
+
+            const result = parseExpression();
+            if (pos !== tokens.length) throw new Error('Unexpected trailing input');
+            return cleanCalcResult(result);
+        }
+
+        function prepareCalcExpression(expr) {
+            let prepared = String(expr || '');
+            while (prepared && '+-*/^√('.includes(prepared[prepared.length - 1])) {
+                prepared = prepared.slice(0, -1);
+            }
+            let balance = 0;
+            for (const ch of prepared) {
+                if (ch === '(') balance += 1;
+                else if (ch === ')') balance -= 1;
+            }
+            while (balance < 0) {
+                const at = prepared.lastIndexOf(')');
+                if (at < 0) break;
+                prepared = prepared.slice(0, at) + prepared.slice(at + 1);
+                balance += 1;
+            }
+            if (balance > 0) prepared += ')'.repeat(balance);
+            return prepared;
+        }
+
+        function calcPreviewValue(expr) {
+            try {
+                const prepared = prepareCalcExpression(expr);
+                if (!prepared) return null;
+                if (!/[+\-*/%^√(]/.test(prepared.slice(1))) return null;
+                return evaluateCalculatorExpression(prepared);
+            } catch {
+                return null;
+            }
+        }
+
+        function formatCalcNumber(value) {
+            let cleaned;
+            try {
+                cleaned = cleanCalcResult(value);
+            } catch {
+                return String(value);
+            }
+            if (cleaned !== 0 && (Math.abs(cleaned) >= 1e15 || Math.abs(cleaned) < 1e-9)) {
+                return cleaned.toExponential(6);
+            }
+            const parts = String(cleaned).split('.');
+            parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+            return parts.join('.');
+        }
+
+        function plainCalcNumber(value) {
+            return String(cleanCalcResult(value));
+        }
+
+        function formatCalcExpression(expr) {
+            return String(expr || '')
+                .replace(/\^2/g, '²')
+                .replace(/\d+(?:\.\d*)?|\.\d+/g, (match) => {
+                    const dot = match.indexOf('.');
+                    const intPart = dot >= 0 ? match.slice(0, dot) : match;
+                    const fracPart = dot >= 0 ? match.slice(dot) : '';
+                    const grouped = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+                        || (intPart === '' ? '' : intPart);
+                    return (grouped === '' ? '0' : grouped) + fracPart;
+                })
+                .replace(/\*/g, '×')
+                .replace(/\//g, '÷')
+                .replace(/-/g, '−');
+        }
+
+        // History (per signed-in account, stored on this device)
+
+        function loadCalcHistory() {
+            const owner = currentUser ? currentUser.username : '__local';
+            if (calcHistoryLoadedFor === owner) return;
+            calcHistoryLoadedFor = owner;
+            calcHistory = [];
+            try {
+                const raw = getUserData('calculatorHistory');
+                const parsed = raw ? JSON.parse(raw) : [];
+                if (Array.isArray(parsed)) {
+                    calcHistory = parsed
+                        .filter((e) => e && typeof e.expression === 'string' && Number.isFinite(Number(e.result)))
+                        .map((e) => ({ expression: e.expression.slice(0, 200), result: Number(e.result) }))
+                        .slice(0, 50);
+                }
+            } catch {
+                calcHistory = [];
+            }
+        }
+
+        function saveCalcHistory() {
+            try {
+                setUserData('calculatorHistory', JSON.stringify(calcHistory.slice(0, 50)));
+            } catch {
+                // Calculator history is a convenience; ignore storage failures.
+            }
+        }
+
+        function renderCalcHistory() {
+            if (!calcHistoryListEl) return;
+            loadCalcHistory();
+            if (!calcHistory.length) {
+                calcHistoryListEl.innerHTML = `
+                    <div class="calc-history-empty">
+                        <div class="icon"><i class="fas fa-calculator fa-icon" aria-hidden="true"></i></div>
+                        <p>No calculations yet.</p>
+                        <p style="font-size:13px;margin-top:4px;">Press <strong>=</strong> and your workings will be kept here.</p>
+                    </div>
+                `;
+                return;
+            }
+            calcHistoryListEl.innerHTML = calcHistory.map((entry, index) => `
+                <button type="button" class="calc-history-item" data-calc-history-index="${index}" aria-label="Reuse result ${escapeHtml(formatCalcNumber(entry.result))}">
+                    <span class="calc-history-expr">${escapeHtml(formatCalcExpression(entry.expression))} =</span>
+                    <span class="calc-history-result">${escapeHtml(formatCalcNumber(entry.result))}</span>
+                </button>
+            `).join('');
+        }
+
+        function refreshCalcInvoiceSeed() {
+            const totalEl = $('calcInvoiceTotal');
+            const balanceEl = $('calcInvoiceBalance');
+            if (!totalEl || !balanceEl) return;
+            const totals = computeTotals();
+            totalEl.textContent = formatMoney(totals.total);
+            balanceEl.textContent = formatMoney(totals.balance);
+        }
+
+        function renderCalculator(pop = false) {
+            if (!calcDisplayEl) return;
+            calcDisplayWrap.classList.toggle('has-error', calcErrorShown);
+
+            let displayText;
+            if (calcErrorShown) {
+                displayText = 'Error';
+            } else if (calcEvaluated && calcResultValue !== null) {
+                displayText = formatCalcNumber(calcResultValue);
+            } else {
+                displayText = calcExpression ? formatCalcExpression(calcExpression) : '0';
+            }
+            calcDisplayEl.textContent = displayText;
+            calcDisplayEl.classList.toggle('is-small', displayText.length > 14 && displayText.length <= 22);
+            calcDisplayEl.classList.toggle('is-xsmall', displayText.length > 22);
+            if (pop) {
+                calcDisplayEl.classList.remove('pop');
+                void calcDisplayEl.offsetWidth;
+                calcDisplayEl.classList.add('pop');
+            }
+
+            calcExpressionEl.textContent = calcEvaluated && calcExpression
+                ? formatCalcExpression(calcExpression) + ' ='
+                : (calcErrorShown && calcExpression ? formatCalcExpression(calcExpression) : '');
+
+            if (calcEvaluated || calcErrorShown) {
+                calcPreviewEl.textContent = calcErrorShown ? 'Check the expression and try again' : '';
+            } else {
+                const preview = calcPreviewValue(calcExpression);
+                calcPreviewEl.textContent = preview !== null ? '= ' + formatCalcNumber(preview) : '';
+            }
+
+            const showInsert = calcEvaluated && calcResultValue !== null && Number.isFinite(calcResultValue) && !calcErrorShown;
+            calcInsertBar.hidden = !showInsert;
+            if (showInsert) calcInsertValue.textContent = formatMoney(calcResultValue);
+        }
+
+        function finishCalcInput() {
+            calcErrorShown = false;
+            renderCalculator();
+        }
+
+        function calcResetForNewEntry() {
+            calcExpression = '';
+            calcEvaluated = false;
+            calcResultValue = null;
+        }
+
+        function calcStartNewIfEvaluated(keepResultAsSeed = false) {
+            if (!calcEvaluated) return;
+            calcExpression = keepResultAsSeed && calcResultValue !== null ? plainCalcNumber(calcResultValue) : '';
+            calcEvaluated = false;
+            calcResultValue = null;
+        }
+
+        function calcAppendDigit(digit) {
+            calcStartNewIfEvaluated(false);
+            const match = calcExpression.match(/(\d+\.?\d*|\.\d*)$/);
+            if (match && match[1] === '0') {
+                calcExpression = calcExpression.slice(0, -1) + digit;
+            } else {
+                calcExpression += digit;
+            }
+            finishCalcInput();
+        }
+
+        function calcAppendDecimal() {
+            calcStartNewIfEvaluated(false);
+            const match = calcExpression.match(/(\d+\.?\d*|\.\d*)$/);
+            if (match) {
+                if (match[1].includes('.')) return;
+                calcExpression += '.';
+            } else {
+                calcExpression += '0.';
+            }
+            finishCalcInput();
+        }
+
+        function calcAppendOperator(op) {
+            if (calcEvaluated) calcStartNewIfEvaluated(true);
+            if (!calcExpression) {
+                if (op === '-') calcExpression = '-';
+                finishCalcInput();
+                return;
+            }
+            const last = calcExpression[calcExpression.length - 1];
+            if (last === '(') {
+                if (op === '-') calcExpression += '-';
+                finishCalcInput();
+                return;
+            }
+            if ('+-*/^'.includes(last)) {
+                if (op === '-' && (last === '*' || last === '/' || last === '^')) {
+                    calcExpression += '-';
+                    finishCalcInput();
+                    return;
+                }
+                const base = calcExpression.replace(/[+\-*\/^]+$/, '');
+                if (!base) {
+                    calcExpression = op === '-' ? '-' : '';
+                    finishCalcInput();
+                    return;
+                }
+                calcExpression = base + op;
+                finishCalcInput();
+                return;
+            }
+            calcExpression += op;
+            finishCalcInput();
+        }
+
+        function calcAppendPercent() {
+            if (calcEvaluated && calcResultValue !== null) {
+                calcExpression = plainCalcNumber(calcResultValue) + '%';
+                calcEvaluated = false;
+                calcResultValue = null;
+                finishCalcInput();
+                return;
+            }
+            const last = calcExpression[calcExpression.length - 1] || '';
+            if (/[0-9.)π%]/.test(last)) calcExpression += '%';
+            finishCalcInput();
+        }
+
+        function calcToggleSign() {
+            if (calcEvaluated && calcResultValue !== null) {
+                calcResultValue = -calcResultValue;
+                calcExpression = plainCalcNumber(calcResultValue);
+                renderCalculator(true);
+                return;
+            }
+            const match = calcExpression.match(/(\d+\.?\d*|\.\d+|π)$/);
+            if (!match) return;
+            const start = calcExpression.length - match[1].length;
+            const before = calcExpression[start - 1] || '';
+            const beforeBefore = calcExpression[start - 2] || '';
+            if (before === '-' && (start - 1 === 0 || '+-*/^('.includes(beforeBefore))) {
+                calcExpression = calcExpression.slice(0, start - 1) + calcExpression.slice(start);
+            } else {
+                calcExpression = calcExpression.slice(0, start) + '-' + calcExpression.slice(start);
+            }
+            finishCalcInput();
+        }
+
+        function calcAppendOpenParen() {
+            if (calcEvaluated) calcStartNewIfEvaluated(true);
+            calcExpression += '(';
+            finishCalcInput();
+        }
+
+        function calcAppendCloseParen() {
+            const open = (calcExpression.match(/\(/g) || []).length;
+            const close = (calcExpression.match(/\)/g) || []).length;
+            const last = calcExpression[calcExpression.length - 1] || '';
+            if (!calcEvaluated && /[0-9.)π%]/.test(last) && open > close) {
+                calcExpression += ')';
+                finishCalcInput();
+            }
+        }
+
+        function calcSmartParen() {
+            if (calcEvaluated) calcStartNewIfEvaluated(true);
+            const open = (calcExpression.match(/\(/g) || []).length;
+            const close = (calcExpression.match(/\)/g) || []).length;
+            const last = calcExpression[calcExpression.length - 1] || '';
+            if (/[0-9.)π%]/.test(last) && open > close) {
+                calcExpression += ')';
+            } else {
+                calcExpression += '(';
+            }
+            finishCalcInput();
+        }
+
+        function calcAppendSqrt() {
+            if (calcEvaluated && calcResultValue !== null) {
+                calcExpression = '√(' + plainCalcNumber(calcResultValue) + ')';
+                calcEvaluated = false;
+                calcResultValue = null;
+            } else {
+                calcExpression += '√(';
+            }
+            finishCalcInput();
+        }
+
+        function calcAppendSquare() {
+            if (calcEvaluated && calcResultValue !== null) {
+                calcExpression = plainCalcNumber(calcResultValue) + '^2';
+                calcEvaluated = false;
+                calcResultValue = null;
+                finishCalcInput();
+                return;
+            }
+            const last = calcExpression[calcExpression.length - 1] || '';
+            if (/[0-9.)π%]/.test(last)) calcExpression += '^2';
+            finishCalcInput();
+        }
+
+        function calcAppendPi() {
+            calcStartNewIfEvaluated(false);
+            calcExpression += 'π';
+            finishCalcInput();
+        }
+
+        function calcBackspace() {
+            if (calcEvaluated) {
+                // Go back to editing the expression that produced the result.
+                calcEvaluated = false;
+                calcResultValue = null;
+                finishCalcInput();
+                return;
+            }
+            calcExpression = calcExpression.slice(0, -1);
+            finishCalcInput();
+        }
+
+        function calcClear() {
+            calcResetForNewEntry();
+            finishCalcInput();
+        }
+
+        function calcEquals() {
+            if (calcEvaluated || !calcExpression) return;
+            const prepared = prepareCalcExpression(calcExpression);
+            if (!prepared) return;
+            try {
+                const value = evaluateCalculatorExpression(prepared);
+                calcExpression = prepared;
+                calcResultValue = value;
+                calcEvaluated = true;
+                calcErrorShown = false;
+                const latest = calcHistory[0];
+                if (!latest || latest.expression !== prepared || latest.result !== value) {
+                    calcHistory.unshift({ expression: prepared, result: value });
+                    calcHistory = calcHistory.slice(0, 50);
+                    saveCalcHistory();
+                    renderCalcHistory();
+                }
+                renderCalculator(true);
+            } catch (error) {
+                calcErrorShown = true;
+                renderCalculator();
+                calcDisplayWrap.classList.remove('shake');
+                void calcDisplayWrap.offsetWidth;
+                calcDisplayWrap.classList.add('shake');
+            }
+        }
+
+        function calcHandleAction(action) {
+            if (/^[0-9]$/.test(action)) { calcAppendDigit(action); return; }
+            switch (action) {
+                case 'decimal': calcAppendDecimal(); break;
+                case 'plus': calcAppendOperator('+'); break;
+                case 'minus': calcAppendOperator('-'); break;
+                case 'multiply': calcAppendOperator('*'); break;
+                case 'divide': calcAppendOperator('/'); break;
+                case 'percent': calcAppendPercent(); break;
+                case 'negate': calcToggleSign(); break;
+                case 'paren': calcSmartParen(); break;
+                case 'openParen': calcAppendOpenParen(); break;
+                case 'closeParen': calcAppendCloseParen(); break;
+                case 'sqrt': calcAppendSqrt(); break;
+                case 'square': calcAppendSquare(); break;
+                case 'pi': calcAppendPi(); break;
+                case 'backspace': calcBackspace(); break;
+                case 'clear': calcClear(); break;
+                case 'equals': calcEquals(); break;
+                default: break;
+            }
+        }
+
+        function calcSeedFromInvoice(kind) {
+            const totals = computeTotals();
+            const value = kind === 'balance' ? totals.balance : totals.total;
+            calcExpression = plainCalcNumber(value);
+            calcResultValue = value;
+            calcEvaluated = true;
+            calcErrorShown = false;
+            renderCalculator(true);
+        }
+
+        function calcUseResultInInvoice(kind) {
+            if (calcResultValue === null || !Number.isFinite(calcResultValue)) return;
+            const rounded = Math.round(calcResultValue * 100) / 100;
+            if (kind === 'rate') {
+                if (rounded < 0) {
+                    showToast('That result is negative — it cannot be used as a rate.', 'error');
+                    return;
+                }
+                addItem('', 1, rounded);
+                showToast(`Added ${formatMoney(rounded)} as a new line item ✓`, 'success');
+                switchTab('edit-tab');
+                return;
+            }
+            if (kind === 'paid') {
+                if (rounded < 0) {
+                    showToast('That result is negative — it cannot be used as an amount paid.', 'error');
+                    return;
+                }
+                amountPaid.value = rounded.toFixed(2);
+                updateSummary();
+                renderPreview();
+                debounceSave();
+                showToast(`Amount paid set to ${formatMoney(rounded)} ✓`, 'success');
+                switchTab('edit-tab');
+            }
+        }
+
+        async function calcCopyResult() {
+            if (calcResultValue === null || !Number.isFinite(calcResultValue)) return;
+            const text = plainCalcNumber(calcResultValue);
+            try {
+                await navigator.clipboard.writeText(text);
+                showToast(`Copied ${formatCalcNumber(calcResultValue)} ✓`, 'success');
+            } catch {
+                showToast('Copy was blocked by the browser — use the result buttons below the display instead.', 'error');
+            }
+        }
+
+        function flashCalcKey(action) {
+            const buttonAction = (action === 'openParen' || action === 'closeParen') ? 'paren' : action;
+            const button = document.querySelector(`#calculator-tab button[data-calc="${buttonAction}"]`);
+            if (!button) return;
+            button.classList.add('pressed');
+            setTimeout(() => button.classList.remove('pressed'), 130);
+        }
+
+        function setupCalculator() {
+            if (!calcDisplayEl) return;
+            loadCalcHistory();
+            refreshCalcInvoiceSeed();
+            renderCalculator();
+            renderCalcHistory();
+
+            const panel = $('calculator-tab');
+            panel.addEventListener('click', (event) => {
+                const historyButton = event.target.closest('[data-calc-history-index]');
+                if (historyButton) {
+                    const entry = calcHistory[Number(historyButton.dataset.calcHistoryIndex)];
+                    if (!entry) return;
+                    calcExpression = plainCalcNumber(entry.result);
+                    calcResultValue = entry.result;
+                    calcEvaluated = true;
+                    calcErrorShown = false;
+                    renderCalculator(true);
+                    return;
+                }
+                const button = event.target.closest('button[data-calc]');
+                if (button) calcHandleAction(button.dataset.calc);
+            });
+
+            $('calcClearHistoryBtn').addEventListener('click', () => {
+                calcHistory = [];
+                saveCalcHistory();
+                renderCalcHistory();
+                showToast('Calculator history cleared.', 'info');
+            });
+            $('calcUseTotalBtn').addEventListener('click', () => calcSeedFromInvoice('total'));
+            $('calcUseBalanceBtn').addEventListener('click', () => calcSeedFromInvoice('balance'));
+            $('calcUseAsRateBtn').addEventListener('click', () => calcUseResultInInvoice('rate'));
+            $('calcUseAsPaidBtn').addEventListener('click', () => calcUseResultInInvoice('paid'));
+            $('calcCopyBtn').addEventListener('click', calcCopyResult);
+
+            document.addEventListener('keydown', (event) => {
+                if (currentTabId() !== 'calculator-tab') return;
+                const target = event.target;
+                if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) return;
+                if ($('cloudModal') && $('cloudModal').classList.contains('active')) return;
+
+                let action = null;
+                const key = event.key;
+                if (/^[0-9]$/.test(key)) action = key;
+                else if (key === '.') action = 'decimal';
+                else if (key === '+') action = 'plus';
+                else if (key === '-') action = 'minus';
+                else if (key === '*') action = 'multiply';
+                else if (key === '/') action = 'divide';
+                else if (key === '%') action = 'percent';
+                else if (key === '(') action = 'openParen';
+                else if (key === ')') action = 'closeParen';
+                else if (key === '^') action = 'square';
+                else if (key === 'Enter' || key === '=') action = 'equals';
+                else if (key === 'Backspace') action = 'backspace';
+                else if (key === 'Escape') action = 'clear';
+                if (!action) return;
+
+                event.preventDefault();
+                calcHandleAction(action);
+                flashCalcKey(action);
             });
         }
 
@@ -2673,6 +3357,7 @@
             setupThemeToggle();
             attachInputListeners();
             setupTabs();
+            setupCalculator();
             setupDownload();
             setupCloudModal();
             setupPwa();

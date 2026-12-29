@@ -149,6 +149,9 @@
             <button class="tab-btn" data-tab="preview-tab" id="preview-tab-btn" role="tab" aria-controls="preview-tab" aria-selected="false" tabindex="-1">
                 <i class="fas fa-eye fa-icon"></i> Preview
             </button>
+            <button class="tab-btn" data-tab="calculator-tab" id="calculator-tab-btn" role="tab" aria-controls="calculator-tab" aria-selected="false" tabindex="-1">
+                <i class="fas fa-calculator fa-icon"></i> Calculator
+            </button>
             <button class="tab-btn" hidden data-tab="history-tab" id="history-tab-btn" role="tab" aria-controls="history-tab" aria-selected="false" tabindex="-1">
                 <i class="fas fa-folder fa-icon"></i> History <span class="badge-tab" id="historyBadge">0</span>
             </button>
@@ -372,6 +375,83 @@
 
             <div id="invoicePreviewContainer">
                 <!-- populated by JS -->
+            </div>
+
+        </div>
+
+        <!-- ========== CALCULATOR TAB ========== -->
+        <div class="tab-content" id="calculator-tab" role="tabpanel" aria-labelledby="calculator-tab-btn" tabindex="0">
+
+            <div class="calculator-layout">
+
+                <div class="calc-seed-bar">
+                    <span><i class="fas fa-file-invoice fa-icon" aria-hidden="true"></i> Invoice total <strong id="calcInvoiceTotal">₦0.00</strong> <span aria-hidden="true">·</span> Balance due <strong id="calcInvoiceBalance">₦0.00</strong></span>
+                    <span class="calc-seed-actions">
+                        <button class="btn-small" id="calcUseTotalBtn" type="button"><i class="fas fa-arrow-right-to-bracket fa-icon" aria-hidden="true"></i> Start with total</button>
+                        <button class="btn-small" id="calcUseBalanceBtn" type="button"><i class="fas fa-scale-balanced fa-icon" aria-hidden="true"></i> Start with balance</button>
+                    </span>
+                </div>
+
+                <section class="calculator" aria-label="Calculator">
+                    <div class="calc-display" id="calcDisplayWrap">
+                        <div class="calc-expression" id="calcExpression" aria-hidden="true"></div>
+                        <div class="calc-result" id="calcDisplay">0</div>
+                        <div class="calc-preview" id="calcPreview" role="status" aria-live="polite"></div>
+                    </div>
+
+                    <div class="calc-insert-bar" id="calcInsertBar" hidden>
+                        <span class="calc-insert-label"><i class="fas fa-arrow-right-to-bracket fa-icon" aria-hidden="true"></i> Use <strong id="calcInsertValue">₦0.00</strong> in this invoice:</span>
+                        <button class="calc-insert-btn calc-insert-btn--primary" id="calcUseAsRateBtn" type="button"><i class="fas fa-plus fa-icon" aria-hidden="true"></i> Line item</button>
+                        <button class="calc-insert-btn" id="calcUseAsPaidBtn" type="button"><i class="fas fa-money-bill-wave fa-icon" aria-hidden="true"></i> Amount paid</button>
+                        <button class="calc-insert-btn" id="calcCopyBtn" type="button"><i class="fas fa-copy fa-icon" aria-hidden="true"></i> Copy</button>
+                    </div>
+
+                    <div class="calc-keys calc-keys--sci" role="group" aria-label="Scientific keys">
+                        <button class="calc-key calc-key--sci" type="button" data-calc="sqrt" aria-label="Square root">√</button>
+                        <button class="calc-key calc-key--sci" type="button" data-calc="square" aria-label="Square">x<sup>2</sup></button>
+                        <button class="calc-key calc-key--sci" type="button" data-calc="pi" aria-label="Pi">π</button>
+                        <button class="calc-key calc-key--sci" type="button" data-calc="paren" aria-label="Open or close parenthesis">( )</button>
+                    </div>
+
+                    <div class="calc-keys" role="group" aria-label="Calculator keys">
+                        <button class="calc-key calc-key--danger" type="button" data-calc="clear" aria-label="Clear all">AC</button>
+                        <button class="calc-key calc-key--fn" type="button" data-calc="backspace" aria-label="Delete last digit">⌫</button>
+                        <button class="calc-key calc-key--fn" type="button" data-calc="percent" aria-label="Percent">%</button>
+                        <button class="calc-key calc-key--op" type="button" data-calc="divide" aria-label="Divide">÷</button>
+
+                        <button class="calc-key" type="button" data-calc="7" aria-label="7">7</button>
+                        <button class="calc-key" type="button" data-calc="8" aria-label="8">8</button>
+                        <button class="calc-key" type="button" data-calc="9" aria-label="9">9</button>
+                        <button class="calc-key calc-key--op" type="button" data-calc="multiply" aria-label="Multiply">×</button>
+
+                        <button class="calc-key" type="button" data-calc="4" aria-label="4">4</button>
+                        <button class="calc-key" type="button" data-calc="5" aria-label="5">5</button>
+                        <button class="calc-key" type="button" data-calc="6" aria-label="6">6</button>
+                        <button class="calc-key calc-key--op" type="button" data-calc="minus" aria-label="Minus">−</button>
+
+                        <button class="calc-key" type="button" data-calc="1" aria-label="1">1</button>
+                        <button class="calc-key" type="button" data-calc="2" aria-label="2">2</button>
+                        <button class="calc-key" type="button" data-calc="3" aria-label="3">3</button>
+                        <button class="calc-key calc-key--op" type="button" data-calc="plus" aria-label="Plus">+</button>
+
+                        <button class="calc-key calc-key--fn" type="button" data-calc="negate" aria-label="Toggle sign">±</button>
+                        <button class="calc-key" type="button" data-calc="0" aria-label="0">0</button>
+                        <button class="calc-key" type="button" data-calc="decimal" aria-label="Decimal point">.</button>
+                        <button class="calc-key calc-key--equals" type="button" data-calc="equals" aria-label="Equals">=</button>
+                    </div>
+
+                    <p class="calc-keyboard-hint">Keyboard works too: 0–9, + − * / % ( ), ⌫, Enter = , Esc clears</p>
+                </section>
+
+                <aside class="calc-history" aria-label="Calculation history">
+                    <div class="calc-history-head">
+                        <h3><i class="fas fa-clock-rotate-left fa-icon" aria-hidden="true"></i> History</h3>
+                        <button class="btn-small" id="calcClearHistoryBtn" type="button"><i class="fas fa-trash fa-icon" aria-hidden="true"></i> Clear</button>
+                    </div>
+                    <div class="calc-history-list" id="calcHistoryList"></div>
+                    <p class="calc-history-hint">Tap a result to bring it back into the calculator.</p>
+                </aside>
+
             </div>
 
         </div>
