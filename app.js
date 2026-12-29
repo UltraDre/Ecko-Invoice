@@ -1810,10 +1810,12 @@
 
         function refreshCalcInvoiceSeed() {
             const totalEl = $('calcInvoiceTotal');
+            const amountPaidEl = $('calcInvoiceAmountPaid');
             const balanceEl = $('calcInvoiceBalance');
-            if (!totalEl || !balanceEl) return;
+            if (!totalEl || !amountPaidEl || !balanceEl) return;
             const totals = computeTotals();
             totalEl.textContent = formatMoney(totals.total);
+            amountPaidEl.textContent = formatMoney(totals.paid);
             balanceEl.textContent = formatMoney(totals.balance);
         }
 
@@ -2089,7 +2091,9 @@
 
         function calcSeedFromInvoice(kind) {
             const totals = computeTotals();
-            const value = kind === 'balance' ? totals.balance : totals.total;
+            const value = kind === 'paid'
+                ? totals.paid
+                : (kind === 'balance' ? totals.balance : totals.total);
             calcExpression = plainCalcNumber(value);
             calcResultValue = value;
             calcEvaluated = true;
@@ -2174,6 +2178,7 @@
                 showToast('Calculator history cleared.', 'info');
             });
             $('calcUseTotalBtn').addEventListener('click', () => calcSeedFromInvoice('total'));
+            $('calcUseAmountPaidBtn').addEventListener('click', () => calcSeedFromInvoice('paid'));
             $('calcUseBalanceBtn').addEventListener('click', () => calcSeedFromInvoice('balance'));
             $('calcUseAsRateBtn').addEventListener('click', () => calcUseResultInInvoice('rate'));
             $('calcUseAsPaidBtn').addEventListener('click', () => calcUseResultInInvoice('paid'));
